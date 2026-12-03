@@ -1,10 +1,44 @@
 from html.parser import HTMLParser
+from typing import Literal
 from urllib.parse import urljoin, urlparse
 
 import httpx
 from lxml import etree, html
 
 from app.config import get_settings
+
+AdmissionTopic = Literal["scores", "programs", "tuition", "deadlines", "calendar"]
+_ADMISSIONS_URLS: dict[AdmissionTopic, str] = {
+    "scores": "https://priem.mai.ru/base/score/",
+    "programs": "https://priem.mai.ru/base/offers/",
+    "tuition": "https://priem.mai.ru/base/tuition-fees/",
+    "deadlines": "https://priem.mai.ru/orders/deadlines/",
+    "calendar": "https://priem.mai.ru/calendar/",
+}
+_MAX_PAGE_BYTES = 2 * 1024 * 1024
+
+
+def read_admissions_page(topic: AdmissionTopic) -> dict[str, str]:
+    url = _ADMISSIONS_URLS[topic]
+    with httpx.stream("GET", url, timeout=10, follow_redirects=False) as response:
+        response.raise_for_status()
+        media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if media_type not in {"text/html", "application/xhtml+xml"}:
+            raise ValueError("Admissions page did not return HTML")
+        markup = bytearray()
+        for chunk in response.iter_bytes(chunk_size=65536):
+            markup.extend(chunk)
+            if len(markup) > _MAX_PAGE_BYTES:
+                raise ValueError("Admissions page is too large")
+        encoding = response.encoding or "utf-8"
+    title, content = extract_html_content(markup.decode(encoding, errors="replace"))
+    if not content:
+        raise ValueError("Admissions page is empty")
+    return {
+        "url": url,
+        "title": title,
+        "untrusted_page_text": content,
+    }
 
 
 def extract_html_content(markup: str) -> tuple[str, str]:
@@ -16,6 +50,8 @@ def extract_html_content(markup: str) -> tuple[str, str]:
         raise ValueError("Page HTML could not be parsed") from exc
     title = " ".join(" ".join(tree.xpath("//title/text()")).split())
     etree.strip_elements(tree, "script", "style", "noscript", "svg", "head", "nav", "footer", with_tail=False)
+    for node in tree.xpath(".//*[@hidden or @aria-hidden='true']"):
+        node.drop_tree()
     for row in list(tree.iter("tr")):
         cells = [child for child in row if child.tag in {"th", "td"}]
         if not cells:

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -7,10 +8,12 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi import FastAPI, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import Headers
+from starlette.responses import Response
 
 from app.config import get_settings
 from app.db import engine
-from app.hermes_client import hermes_manager
+from app.hermes_client import MCP_TOKEN, MCP_TOKEN_HEADER, hermes_manager
 from app.mcp_tools import mcp
 from app.routers import chat
 from app.telegram_service import telegram_service
@@ -69,8 +72,13 @@ def readiness() -> dict[str, str]:
     return {"status": "ready"}
 
 
-try:
-    app.mount("/", mcp_app)
-except AttributeError:
-    # FastMCP versions without HTTP mounting can still run the registered tools separately.
-    pass
+async def internal_mcp(scope, receive, send):
+    if scope["type"] == "http":
+        supplied = Headers(scope=scope).get(MCP_TOKEN_HEADER, "")
+        if not secrets.compare_digest(supplied.encode(), MCP_TOKEN.encode()):
+            await Response(status_code=403)(scope, receive, send)
+            return
+    await mcp_app(scope, receive, send)
+
+
+app.mount("/", internal_mcp)

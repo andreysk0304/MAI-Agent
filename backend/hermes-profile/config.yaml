@@ -20,10 +20,16 @@ agent:
   image_input_mode: native
   reasoning_effort: "${HERMES_REASONING_EFFORT}"
 
+# Public ACP sessions share this profile. Keep persistent dialog history in
+# state.db and exclude profile-wide memory from model context.
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+
 # Named custom provider: the MAI relay. Auxiliary slots route through it
 # (provider: custom:mai) so their wire shape comes from the custom-provider
 # profile — the override in plugins/model-providers/custom/ projects
-# thinking-disabled calls as reasoning_effort=medium (the relay 400s on the
+# thinking-disabled calls as reasoning_effort=low (the relay 400s on the
 # "none" shape the bundled profile would otherwise emit).
 providers:
   mai:
@@ -48,17 +54,7 @@ auxiliary:
     provider: custom:mai
     reasoning_effort: low
 
-# ACP exposes the native Hermes toolsets (terminal, files, code, memory,
-# history, planning). The effective list for the ACP adapter is set by the
-# custom provider plugin (plugins/model-providers/custom) — it re-scopes the
-# "hermes-acp" preset, because the adapter hardcodes that preset and ignores
-# this key. Keep the two in sync.
-# Backend operations are registered separately through the session's MCP connection.
+# The provider plugin also narrows the preset selected directly by ACP.
 platform_toolsets:
   acp:
-    - terminal
-    - file
-    - code_execution
-    - memory
-    - session_search
     - todo

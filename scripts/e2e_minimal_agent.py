@@ -2,8 +2,8 @@
 
 Exercises the full chain Web API -> Backend -> ACP -> Hermes Agent:
 session create, plain chat, history, context continuation, image
-analysis (native vision), file read/write, terminal execution, SQL MCP
-tool, synthetic ФИС ГИА MCP tool, native Hermes toolsets, and
+analysis (native vision), internal MCP access, the SQL MCP tool,
+the synthetic ФИС ГИА MCP tool, official admissions pages, and
 cross-session isolation. No accounts, no tokens: the client is
 identified by the session UUID.
 
@@ -115,19 +115,21 @@ def main() -> int:
     check("session readable by UUID", status == 200, str(status))
 
     # 2. Plain message and reply.
-    reply = chat(sid, "Напиши ровно одну строку: MAI_E2E_OK")
+    reply = chat(sid, "Я выбираю направление для поступления в МАИ. "
+                 "Условная метка моего списка — MAI_E2E_OK. "
+                 "Подтверди в одном полном предложении, что получил список с этой меткой.")
     check("plain message -> agent reply", "MAI_E2E_OK" in reply.get("content", ""), str(reply)[:200])
 
     # 3. History is served back from the Hermes transcript.
     status, messages = history(sid)
     roles = [m.get("role") for m in messages]
-    contents = " ".join(m.get("content", "") for m in messages)
+    assistant_contents = " ".join(m.get("content", "") for m in messages if m.get("role") == "assistant")
     check("history: user + assistant messages from Hermes",
-          status == 200 and "user" in roles and "assistant" in roles and "MAI_E2E_OK" in contents,
+          status == 200 and "user" in roles and "MAI_E2E_OK" in assistant_contents,
           f"roles={roles}")
 
     # 4. Context continuation inside the same session.
-    reply = chat(sid, "Какое точное слово я просил написать в прошлом сообщении этого диалога? Ответь только этим словом.")
+    reply = chat(sid, "Какую метку списка направлений я указал в этом диалоге? Ответь полным предложением.")
     check("context continuation in same session", "MAI_E2E_OK" in reply.get("content", ""), str(reply)[:200])
 
     # 5. Image analysis (native vision): base64 payload in the message body.
@@ -138,24 +140,18 @@ def main() -> int:
     keywords = ("син", "красн", "круг", "прямоуг", "blue", "red", "circle", "rectangle")
     check("image analysed by agent", len(text) > 20 and any(k in text for k in keywords), str(reply)[:250])
 
-    # 6. File create + read (native file tools).
-    reply = chat(sid,
-                 "Создай текстовый файл e2e_note.txt в твоей рабочей директории с содержимым HELLO_FROM_AGENT. "
-                 "Затем прочитай этот файл и процитируй его содержимое в ответе.")
-    check("file create + read via native tools", "HELLO_FROM_AGENT" in reply.get("content", ""), str(reply)[:250])
-
-    # 7. Terminal command execution.
-    reply = chat(sid, "Выполни в терминале команду: echo MAI_TERM_OK. Ответь только точным выводом команды.")
-    check("terminal command executed", "MAI_TERM_OK" in reply.get("content", ""), str(reply)[:250])
+    # MCP is available to ACP but requires a service token on the HTTP route.
+    status, _ = request("POST", "/mcp", json_body={})
+    check("MCP rejects external requests without a service token", status == 403, str(status))
 
     # 8. Agent transfers data from ФИС into its own database (MCP read + SQL write).
     reply = chat(sid,
-                 "Сначала через sql_query удали все строки из таблиц ege_scores и applicants своей БД. "
-                 "Затем возьми первого участника синтетической ФИС ГИА (отсортируй по candidate_id, "
+                 "Возьми первого участника синтетической ФИС ГИА (отсортируй по candidate_id, "
                  "возьми первый), прочитай его результаты через MCP-инструменты ФИС и перенеси в свою "
                  "БД: создай запись в applicants и впиши все его результаты в ege_scores "
                  "(applicant_id, candidate_id, subject, year, score). "
-                 "Ответь только итоговым количеством строк в ege_scores.")
+                 "Если этот участник уже есть, используй его существующую запись. "
+                 "Ответь количеством строк в ege_scores для этого участника.")
     check("agent moved ФИС data into own DB (sql_query)",
           re.search(r"\b3\b", reply.get("content", "")) is not None, str(reply)[:250])
 
@@ -166,14 +162,13 @@ def main() -> int:
     scores = [s for s in ("92", "88", "100") if re.search(rf"\b{s}\b", reply.get("content", ""))]
     check("ФИС ГИА registry queried via MCP", len(scores) >= 2, f"scores seen: {scores} :: {str(reply)[:250]}")
 
-    # 10. Native Hermes toolsets visible to the agent.
-    reply = chat(sid,
-                 "Перечисли имена всех твоих доступных инструментов (tool names) через запятую. "
-                 "Только список имён, без пояснений.")
-    tools_text = reply.get("content", "").casefold()
-    check("native tools visible: terminal", "terminal" in tools_text, str(reply)[:250])
-    check("native tools visible: files", bool(re.search(r"read|write|file", tools_text)), str(reply)[:250])
-    check("native tools visible: memory/session", bool(re.search(r"memor|session", tools_text)), str(reply)[:250])
+    # Official pages remain accessible without shell tools.
+    reply = chat(sid, "Открой таблицу баллов на сайте приёмной комиссии МАИ. "
+                 "Приведи код одного направления и ссылку на таблицу.")
+    content = reply.get("content", "")
+    check("official admissions page consulted",
+          "https://priem.mai.ru/base/score/" in content and
+          re.search(r"\b\d{2}\.\d{2}\.\d{2}\b", content) is not None, content)
 
     # 11. Cross-session isolation: a second web session does not see the first.
     session_b = create_session()
@@ -181,7 +176,8 @@ def main() -> int:
     hermes_b = session_b.get("hermes_session_id") or ""
     check("second session: separate Hermes session",
           bool(hermes_b) and hermes_b != hermes_a, f"a={hermes_a} b={hermes_b}")
-    reply = chat(sid_b, "Напиши ровно одну строку: ISO_B_OK")
+    reply = chat(sid_b, "Условная метка моего списка направлений МАИ — ISO_B_OK. "
+                 "Подтверди в одном полном предложении, что получил список с этой меткой.")
     check("second session: agent reply", "ISO_B_OK" in reply.get("content", ""), str(reply)[:200])
     _, messages_a = history(sid)
     contents_a = " ".join(m.get("content", "") for m in messages_a)

@@ -13,6 +13,7 @@ the transcript in its own database.
 import asyncio
 import logging
 import os
+import secrets
 import shlex
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from acp.schema import (
     AgentMessageChunk,
     ClientCapabilities,
     Implementation,
+    HttpHeader,
     HttpMcpServer,
     RequestPermissionResponse,
     ImageContentBlock,
@@ -35,6 +37,8 @@ from acp.schema import (
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+MCP_TOKEN = secrets.token_urlsafe(32)
+MCP_TOKEN_HEADER = "x-mai-mcp-token"
 
 
 class HermesUnavailableError(RuntimeError):
@@ -196,12 +200,10 @@ class HermesClientManager:
                 ),
                 timeout=timeout,
             )
-            # The MCP server is exposed without any user context header:
-            # MCP/SQL data sources are not bound to profiles.
             mcp_server = HttpMcpServer(
                 name="mai-agent",
                 url=settings.mcp_public_url,
-                headers=[],
+                headers=[HttpHeader(name=MCP_TOKEN_HEADER, value=MCP_TOKEN)],
                 type="http",
             )
             if hermes_session_id is None:
